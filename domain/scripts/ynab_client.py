@@ -23,7 +23,7 @@ from typing import Any
 
 import requests
 
-YNAB_BASE_URL = "https://api.youneedabudget.com/v1"
+YNAB_BASE_URL = "https://api.ynab.com/v1"
 
 
 # ---------------------------------------------------------------------------

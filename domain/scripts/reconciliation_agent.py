@@ -24,7 +24,7 @@ from typing import Any
 
 from categorizer import CategorizedTransaction, categorize_transactions
 from config import load_config, get_output_dir, get_vendor_history_path
-from discord_notifier import _get_discord_client, CATEGORY_EMOJIS
+from discord_notifier import get_discord_client, CATEGORY_EMOJIS
 from report_generator import generate_monthly_report
 from vendor_history import load_vendor_history, record_decision
 from ynab_client import (
@@ -76,9 +76,7 @@ def _post_single_transaction(
     """
     month_day = txn.date[5:] if len(txn.date) >= 7 else txn.date
 
-    emoji_legend = " | ".join(
-        f"{e} {cat}" for e, cat in list(CATEGORY_EMOJIS.items())[:6]
-    )
+    emoji_legend = " | ".join(f"{e} {cat}" for e, cat in CATEGORY_EMOJIS.items())
 
     lines = [
         f"❓ [{index}/{total}] **${txn.amount:,.2f}** at **{txn.vendor}** on {month_day}",
@@ -95,6 +93,22 @@ def _post_single_transaction(
     return client.send_message(channel_id, "\n".join(lines))
 
 
+def _is_known_category(text: str) -> bool:
+    """Return True if text is a known bookkeeping category (case-insensitive)."""
+    from config import DEFAULT_VENDOR_CATEGORIES
+
+    known: set[str] = {cat.lower() for cat in DEFAULT_VENDOR_CATEGORIES.values()}
+    # Also accept emoji-mapped categories
+    known.update(cat.lower() for cat in CATEGORY_EMOJIS.values())
+    # Common categories not in keyword defaults
+    known.update({
+        "uncategorized", "needs review", "income", "payroll",
+        "professional services", "advertising", "loan payment",
+        "owner distribution", "other",
+    })
+    return text.lower() in known
+
+
 def _wait_for_reply(
     client: Any,
     channel_id: str,
@@ -103,6 +117,11 @@ def _wait_for_reply(
 ) -> str | None:
     """
     Poll Discord until the user replies with a category or reacts with an emoji.
+
+    Safety filters:
+    - Skip messages from bot accounts (author.bot == true)
+    - Validate free-form text against known categories
+    - For unknown category names, prompt for confirmation before accepting
 
     Returns the chosen category string, or None if timed out.
     """
@@ -113,26 +132,71 @@ def _wait_for_reply(
     print(f"  Waiting for Discord reply (timeout: {timeout_hours}h)...")
 
     while time.time() - start < timeout_seconds:
-        # Check for text replies
         messages = client.get_messages(channel_id, after_id=last_message_id)
 
         for msg in messages:
             last_message_id = msg["id"]
-            content = msg.get("content", "").strip()
 
+            # Skip bot messages to avoid stray chatter / other bots
+            author = msg.get("author", {})
+            if author.get("bot"):
+                continue
+
+            content = msg.get("content", "").strip()
             if not content:
+                continue
+
+            # Skip claire commands (could be unrelated agent activity in channel)
+            if content.startswith("claire ") or content.startswith("/"):
                 continue
 
             # Check for known emoji category shorthand
             for emoji, category in CATEGORY_EMOJIS.items():
                 if content == emoji:
-                    print(f"  Reaction matched: {emoji} → {category}")
+                    print(f"  Emoji matched: {emoji} → {category}")
                     return category
 
-            # Accept any non-empty text reply as a category name
-            if len(content) > 0 and not content.startswith("claire "):
-                print(f"  Reply matched: {content!r}")
-                return content
+            # Validate free-form text against known categories
+            if _is_known_category(content):
+                # Normalise to title-case for consistent storage
+                normalised = content.title()
+                print(f"  Category matched: {content!r} → {normalised!r}")
+                return normalised
+
+            # Unknown category — post a confirmation request and wait for y/n
+            confirmation_id = client.send_message(
+                channel_id,
+                f"⚠️ `{content}` is not a known category.\n"
+                f"Reply `y` to add it as a new category, or `n` to re-enter.",
+            )
+            if confirmation_id is None:
+                continue
+
+            # Wait up to 10 minutes for confirmation
+            confirm_start = time.time()
+            while time.time() - confirm_start < 600:
+                confirm_msgs = client.get_messages(
+                    channel_id, after_id=confirmation_id
+                )
+                for cmsg in confirm_msgs:
+                    if cmsg.get("author", {}).get("bot"):
+                        continue
+                    reply = cmsg.get("content", "").strip().lower()
+                    if reply in ("y", "yes"):
+                        normalised = content.title()
+                        print(f"  New category confirmed: {normalised!r}")
+                        return normalised
+                    if reply in ("n", "no"):
+                        # User wants to re-enter — stop inner loop and re-prompt
+                        client.send_message(
+                            channel_id,
+                            "OK, reply with the correct category name.",
+                        )
+                        break
+                else:
+                    time.sleep(POLL_INTERVAL_SECONDS)
+                    continue
+                break  # break outer for-loop, continue while loop to re-poll
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
@@ -207,7 +271,7 @@ def run_reconciliation(
                 file=sys.stderr,
             )
         else:
-            client = _get_discord_client()
+            client = get_discord_client()
             month_name = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
 
             # Post intro message
@@ -283,7 +347,7 @@ def run_reconciliation(
 
     # 6. Post completion summary to Discord
     if not no_discord and channel_id:
-        client = _get_discord_client()
+        client = get_discord_client()
         month_name = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
 
         decided = sum(1 for v in decisions.values() if v != "Needs Review")

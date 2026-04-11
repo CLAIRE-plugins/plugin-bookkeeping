@@ -97,6 +97,11 @@ def _get_discord_client() -> Any:
     return DiscordClient(bot_token)
 
 
+def get_discord_client() -> Any:
+    """Public factory — returns a configured Discord client."""
+    return _get_discord_client()
+
+
 def post_monthly_summary(
     month: str,
     auto_categorized: list[CategorizedTransaction],

@@ -91,13 +91,10 @@ arrives within the timeout, the transaction is flagged as `Needs Review`.
 
 ## Auto-Categorization Priority Chain
 
-1. **Vendor history** (confidence: 0.95) — learned from past user decisions
-2. **YNAB category** (confidence: 0.90) — if already set in the budget
-3. **Keyword mapping** (confidence: 0.85) — `~/.claire/bookkeeping/vendor_history.yaml` + built-ins
-4. **QB account heuristic** (confidence: 0.75) — QuickBooks source only
-5. **Uncategorized** (confidence: 0.0) — sent to Discord for review
+See [CATEGORIZATION_RULES](CATEGORIZATION_RULES.md) for the canonical priority chain,
+category taxonomy, built-in keyword mapping, and vendor history format.
 
-Transactions with confidence ≥ 0.9 are auto-categorized. Below 0.9 → Discord review.
+**Summary:** vendor history → YNAB category → keyword mapping → QB heuristic → uncategorized (Discord review)
 
 ---
 

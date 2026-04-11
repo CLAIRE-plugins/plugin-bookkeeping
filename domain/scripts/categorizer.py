@@ -205,13 +205,12 @@ def _extract_date(txn: dict[str, Any]) -> str:
 def _extract_amount(txn: dict[str, Any]) -> float:
     # Normalized format (from ynab_client.normalize_transactions): TotalAmt
     # Raw QB: TotalAmt or Amount or first Line Amount
-    raw = (
-        txn.get("TotalAmt")
-        or txn.get("Amount")
-        or txn.get("Line", [{}])[0].get("Amount", 0)
-        if isinstance(txn.get("Line"), list)
-        else txn.get("TotalAmt", 0)
-    )
+    raw: Any = txn.get("TotalAmt") or txn.get("Amount")
+    if raw is None and isinstance(txn.get("Line"), list):
+        lines = txn["Line"]
+        raw = lines[0].get("Amount", 0) if lines else 0
+    if raw is None:
+        raw = 0
     try:
         return abs(float(raw))
     except (TypeError, ValueError):
