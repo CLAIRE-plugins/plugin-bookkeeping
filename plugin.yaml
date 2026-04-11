@@ -26,6 +26,12 @@ commands:
     script: "domain/commands/router.sh"
     description: "Financial bookkeeping agent (YNAB or QuickBooks)"
 
+requires:
+  discord:
+    bot_token_env: DISCORD_BOT_TOKEN_BOOKKEEPING
+    channel_env: DISCORD_CHANNEL_BOOKKEEPING
+    description: "Monthly reconciliation — unknown transactions sent here for clarification"
+
 # Default config — overridden per client via ~/.config/claire/clients/{client}/bookkeeping.yaml
 # or environment variables (see domain/operational/SETUP_GUIDE.md)
 config:
