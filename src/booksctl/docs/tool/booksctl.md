@@ -55,7 +55,8 @@ Every verb but `add` reads the profile's kind from its record; `add --kind ynab|
 - `booksctl list` — the node's profiles: budget, currency, vault key name, adopted.
 - `booksctl remove --profile P` — the record, and the vault key when `add` created it and no other profile names it (an adopted key
   is kept). YNAB has no API to revoke a token: revoke it at https://app.ynab.com/settings/developer. A QuickBooks refresh token is
-  revoked at Intuit first (`intuit.outcome`: `revoked`, or `not_revoked` with the reason and the way to disconnect the app by hand).
+  revoked at Intuit first (`intuit.outcome`: `revoked`, or `not_revoked` with the reason and the way to disconnect the app by hand),
+  unless another profile still names its vault key.
 - `booksctl accounts --profile P` — `{profile, kind, budget, items, count, next_cursor}`; each item `{id, name, type, on_budget,
   closed, balance, cleared_balance, uncleared_balance}`.
 - `booksctl categories --profile P` — items `{id, name, group, hidden, budgeted, activity, balance}` (this month's).
@@ -72,8 +73,9 @@ Every verb but `add` reads the profile's kind from its record; `add --kind ynab|
 `closed`; `on_budget` is true for Bank and Credit Card accounts; `cleared_balance` and `uncleared_balance` are null (QuickBooks keeps
 none). `categories` are the income and expense accounts (`group` is the account type, `budgeted` and `activity` null, `balance` the
 account's). `transactions` reads Purchase, Bill, BillPayment, JournalEntry, Invoice, Payment, SalesReceipt, Deposit and Transfer
-(`STARTPOSITION`/`MAXRESULTS 1000`, at most 20 pages each); an item's `id` is `<Entity>-<Id>`, money out is negative (a Purchase with
-`Credit` is money in), `splits` are its lines (a JournalEntry credit negative), `category` is the one line's when there is one,
+(`ORDERBY Id STARTPOSITION`/`MAXRESULTS 1000`, at most 20 pages each); an item's `id` is `<Entity>-<Id>`, money out is negative (a Purchase with
+`Credit` is money in), `account` is the account that paid or received (Accounts Payable or Receivable only when none did), `splits`
+are its lines (a JournalEntry credit and a discount negative), `category` is the one line's when there is one,
 `cleared` is null, a Transfer has `transfer`. One entity that fails fails the whole call, naming it. `report` is the Profit and Loss
 of the month: `summary {income, cost_of_goods_sold, expenses, net_income}` and one item `{id, name, group, amount}` per account row.
 
@@ -90,14 +92,15 @@ https to `api.ynab.com` only, and for QuickBooks to `quickbooks.api.intuit.com`,
 A failed call never prints an empty list: it fails and names what failed. YNAB's and Intuit's error text is never repeated.
 QuickBooks: the refresh holds a lock per vault key across the vault read, the token call and `claire auth set` (the value on its
 stdin), and always stores the newest refresh token Intuit gives (it may rotate on each use; unused for 100 days it expires); the
-access token stays in memory, refreshed 5 minutes before it expires. Dates are judged before a query is built; an amount not exact
+access token stays in memory, refreshed 5 minutes before it expires. A token refresh is retried after a 429 only, never after a 5xx
+(Intuit may have rotated the token first); a rotated token that cannot be stored is exit 1, naming the repair. Dates are judged before a query is built; an amount not exact
 in minor units is refused, never rounded.
 
 ## Exit codes
 
 0 done · 1 needs setup (no profile, no vault key, a token YNAB refuses, a budget it no longer has; a refresh token Intuit refuses, a
-credential of another realm) · 2 usage or refused (a bad
-value, a redirect, a 403 or another 4xx, an answer over the cap or malformed, an amount not exact in minor units) · 75 transient
+company it no longer has, a vault key holding a credential of another realm) · 2 usage or refused (a bad value, a credential of
+another realm typed or adopted at `add`, a redirect, a 403 or another 4xx, an answer over the cap or malformed, an amount not exact in minor units) · 75 transient
 (network, timeout, 429, 5xx after the retry) · 70 internal error (no detail, by design).
 
 ## Files

@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
-QUERY_RE = re.compile(r"^SELECT \* FROM (\w+)(?: WHERE (.*?))?(?: STARTPOSITION (\d+))?(?: MAXRESULTS (\d+))?$")
+QUERY_RE = re.compile(r"^SELECT \* FROM (\w+)(?: WHERE (.*?))?( ORDERBY Id)?(?: STARTPOSITION (\d+))?(?: MAXRESULTS (\d+))?$")
 DATE_COND = re.compile(r"TxnDate (>=|<=) '(\d{4}-\d{2}-\d{2})'")
 
 
@@ -82,6 +82,7 @@ class FakeIntuit:
         self.rotate = True
         self.token_delay_s = 0.0
         self.token_status: int | None = None  # every token request answers this status (Intuit down)
+        self.gone: set[str] = set()  # realms whose API answers 404 (a company deleted)
         self._lock = threading.Lock()
         fake = self
 
@@ -189,6 +190,8 @@ class FakeIntuit:
         if segs[:2] != ["v3", "company"] or len(segs) < 4:
             return 404, {"Fault": {"Error": [{"Message": "not found", "code": "404"}], "type": "SystemFault"}}
         realm, rest = segs[2], segs[3:]
+        if realm in self.gone and self.access.get(bearer) == realm:
+            return 404, {"Fault": {"Error": [{"Message": "not found", "code": "610"}], "type": "ValidationFault"}}
         if self.access.get(bearer) != realm:
             return 401, {"Fault": {"Error": [{"Message": "message=AuthenticationFailed", "Detail": f"Token {bearer} is not valid", "code": "3200"}],
                                    "type": "AUTHENTICATION"}}
@@ -237,7 +240,7 @@ class FakeIntuit:
         m = QUERY_RE.match(text)
         if m is None:
             return 400, {"Fault": {"Error": [{"Message": "QueryParserError", "code": "4000"}], "type": "ValidationFault"}}
-        entity, where, start, maxres = m.group(1), m.group(2) or "", int(m.group(3) or 1), int(m.group(4) or 100)
+        entity, where, ordered, start, maxres = m.group(1), m.group(2) or "", m.group(3), int(m.group(4) or 1), int(m.group(5) or 100)
         if entity in self.fail:
             return self.fail[entity], {"Fault": {"Error": [{"Message": "failed", "code": "6000"}], "type": "SystemFault"}}
         rows = company.accounts if entity == "Account" else company.entities.get(entity, [])
@@ -245,6 +248,7 @@ class FakeIntuit:
             rows = [r for r in rows if r["Active"]]
         for op, day in DATE_COND.findall(where):
             rows = [r for r in rows if (r["TxnDate"] >= day if op == ">=" else r["TxnDate"] <= day)]
+        rows = sorted(rows, key=lambda r: int(r["Id"])) if ordered else list(reversed(rows))  # no ORDERBY: no promised order
         page = rows[start - 1:start - 1 + maxres]
         found = {entity: page, "startPosition": start, "maxResults": len(page)} if page else {}
         return 200, {"QueryResponse": found, "time": "2026-11-28T00:00:00Z"}

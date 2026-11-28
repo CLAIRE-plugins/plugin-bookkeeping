@@ -87,7 +87,7 @@ class Record:
 
 def _parse(where: str, raw: object) -> Record:
     kind = raw.get("kind") if isinstance(raw, dict) else None
-    if kind not in _KEYS or set(raw) != _KEYS[kind]:
+    if not isinstance(kind, str) or kind not in _KEYS or set(raw) != _KEYS[kind]:
         shapes = "; ".join(f"kind {k}: {', '.join(sorted(v))}" for k, v in _KEYS.items())
         raise Broken(f"{where}: not a bookkeeping profile record ({shapes})")
     qb = kind == QB_KIND

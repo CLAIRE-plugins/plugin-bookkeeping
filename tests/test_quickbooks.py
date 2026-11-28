@@ -10,7 +10,7 @@ import time
 import pytest
 
 from booksctl import http, quickbooks, store
-from booksctl.errors import UsageError
+from booksctl.errors import Broken, UsageError
 
 ACME_KEY = "BOOKS_QB_ACME"
 
@@ -205,7 +205,7 @@ def test_accounts_are_the_chart_of_accounts_inactive_ones_closed(acme, intuit):
     assert (by["Checking"]["balance"], by["Checking"]["on_budget"], by["Checking"]["closed"]) == ({"minor": 123456, "currency": "USD"}, True, False)
     assert (by["Old card"]["closed"], by["Old card"]["balance"]["minor"], by["Sales"]["on_budget"]) == (True, -5000, False)
     assert [q for s in intuit.api() for q in s.query.get("query", [])] == [
-        "SELECT * FROM Account WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000"]
+        "SELECT * FROM Account WHERE Active IN (true, false) ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000"]
 
 
 def test_categories_are_the_income_and_expense_accounts(acme):
@@ -270,7 +270,7 @@ def test_since_and_until_reach_the_query(acme, intuit):
     node, _, _ = acme
     r = node.run("transactions", "--profile", "acme", "--since", "2026-11-02", "--until", "2026-11-30")
     assert [t["id"] for t in r.doc["items"]] == ["SalesReceipt-1"], r
-    assert all("WHERE TxnDate >= '2026-11-02' AND TxnDate <= '2026-11-30' STARTPOSITION" in q for s in intuit.api() for q in s.query["query"])
+    assert all("WHERE TxnDate >= '2026-11-02' AND TxnDate <= '2026-11-30' ORDERBY Id STARTPOSITION" in q for s in intuit.api() for q in s.query["query"])
 
 
 def test_transfers_are_counted_and_left_out_unless_asked_for(acme):
@@ -415,3 +415,84 @@ def test_no_secret_of_the_credential_and_no_token_is_ever_printed(qnode, intuit)
 
 def test_http_bounds_are_the_same_numbers():
     assert (http.TIMEOUT_S, http.MAX_READ, http.MAX_RETRY_DELAY_S, quickbooks.MAX_RESULTS) == (10.0, 8 * 1024 * 1024, 10.0, 1000)
+
+
+# -- the edges the pre-push review found -------------------------------------------------------------------------------------------
+
+
+def test_remove_revokes_nothing_while_another_profile_names_the_same_credential(acme, intuit):
+    node, company, _ = acme
+    record = store.load(node.env)["acme"]
+    store.put(node.env, "acme2", store.Record(ACME_KEY, False, company.realm, company.name, "USD", 2, kind=store.QB_KIND))
+    r = node.run("remove", "--profile", "acme")
+    assert r.code == 0 and r.doc["vaultKey"]["outcome"] == "kept", r
+    assert r.doc["intuit"]["outcome"] == "not_revoked" and "acme2" in r.doc["intuit"]["detail"] and intuit.revoked == [], r.doc
+    assert node.run("check", "--profile", "acme2").code == 0 and record.credential_key == ACME_KEY
+
+
+def test_a_rotated_refresh_token_that_cannot_be_stored_needs_setup_and_names_the_repair(acme, intuit):
+    node, _, _ = acme
+
+    def refuse(key: str, value: str) -> None:
+        raise Broken("`claire auth set` failed: nothing stored")
+
+    r = node.run("check", "--profile", "acme", store_secret=refuse)
+    assert r.code == 1 and r.doc == {"profile": "acme", "readiness": "needs_setup"}, r
+    assert "not stored" in r.err and "add-quickbooks --profile acme --force" in r.err, r
+
+
+def test_the_token_refresh_is_not_retried_after_a_5xx_it_may_have_rotated(acme, intuit):
+    node, _, _ = acme
+    intuit.then(502, b"")
+    r = node.run("check", "--profile", "acme")
+    assert r.code == 75 and len(intuit.token_requests()) == 1 and node.sleeps == [], r
+    assert "twice" not in r.err, r
+
+
+def test_a_bill_payments_account_is_the_one_that_paid_not_accounts_payable(acme):
+    node, company, _ = acme
+    bank = company.accounts[0]["Id"]
+    ap = company.account("Accounts Payable", type_="Accounts Payable", classification="Liability")
+    company.add("BillPayment", {"TxnDate": "2026-11-03", "TotalAmt": 40.0, "PayType": "Check", "APAccountRef": company.ref(ap),
+                                "CheckPayment": {"BankAccountRef": company.ref(bank)}, "Line": []})
+    r = node.run("transactions", "--profile", "acme", "--account", "Checking")
+    paid = [i for i in r.doc["items"] if i["id"] == "BillPayment-1"]
+    assert r.code == 0 and len(paid) == 1 and paid[0]["account"]["name"] == "Checking" and paid[0]["amount"]["minor"] == -4000, r
+
+
+def test_a_company_intuit_no_longer_has_needs_setup_and_names_the_repair(acme, intuit):
+    node, company, _ = acme
+    intuit.gone.add(company.realm)
+    r = node.run("check", "--profile", "acme")
+    assert r.code == 1 and r.doc == {"profile": "acme", "readiness": "needs_setup"}, r
+    assert "add-quickbooks --profile acme --force" in r.err, r
+
+
+def test_pages_are_read_in_a_stable_order(acme, intuit):
+    node, _, _ = acme
+    assert node.run("transactions", "--profile", "acme").code == 0
+    queries = [q for s in intuit.api() for q in s.query.get("query", [])]
+    assert queries and all(" ORDERBY Id STARTPOSITION " in q for q in queries), queries
+
+
+def test_a_discount_line_is_a_negative_split(acme):
+    node, company, _ = acme
+    bank = company.accounts[0]["Id"]
+    company.add("SalesReceipt", {"TxnDate": "2026-11-04", "TotalAmt": 90.0, "DepositToAccountRef": company.ref(bank),
+                                 "Line": [{"Id": "1", "Amount": 100.0, "DetailType": "SalesItemLineDetail",
+                                           "SalesItemLineDetail": {"ItemRef": {"value": "1", "name": "Services"}}},
+                                          {"Id": "2", "Amount": 10.0, "DetailType": "DiscountLineDetail",
+                                           "DiscountLineDetail": {"PercentBased": False}}]})
+    r = node.run("transactions", "--profile", "acme")
+    item = next(i for i in r.doc["items"] if i["id"] == "SalesReceipt-2")
+    assert [s["amount"]["minor"] for s in item["splits"]] == [10000, -1000] and item["amount"]["minor"] == 9000, item
+
+
+def test_a_record_whose_kind_is_not_a_string_is_refused_not_a_crash(acme):
+    node, _, _ = acme
+    path = node.env["BOOKSCTL_PROFILES"]
+    doc = json.loads(open(path).read())
+    doc["profiles"]["acme"]["kind"] = ["quickbooks"]
+    open(path, "w").write(json.dumps(doc))
+    r = node.run("check", "--profile", "acme")
+    assert r.code == 2 and "not a bookkeeping profile record" in r.err, r

@@ -151,15 +151,17 @@ class Client:
             kind = type(reason).__name__ if isinstance(reason, BaseException) else type(exc).__name__
             raise Transient(f"network: the request to {peer} failed ({kind}): try again later") from None
 
-    def exchange(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None, *, peer: str) -> Answer:
+    def exchange(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None, *, peer: str,
+                 retry_5xx: bool = True) -> Answer:
         """One request to a URL the caller has already judged, its 429/5xx retried once after `Retry-After` (capped); the answer,
-        whatever its status — the caller reads it. A network error or a timeout is `Transient`."""
+        whatever its status — the caller reads it. A network error or a timeout is `Transient`. `retry_5xx=False` retries a 429
+        only: a request that may have taken effect before its 5xx (a refresh that rotated) is not sent twice."""
 
         def request() -> urllib.request.Request:
             return urllib.request.Request(url, data=body, method=method, headers={"User-Agent": USER_AGENT, "Accept": "application/json", **headers})
 
         answer, got = self._once(request(), peer)
-        if _retried(answer.status):
+        if _retried(answer.status) and (retry_5xx or answer.status == 429):
             self.sleep(_retry_delay(got))
             answer, got = self._once(request(), peer)
         return answer

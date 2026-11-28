@@ -62,7 +62,8 @@ ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _WORD_RE = re.compile(r"^[A-Za-z_]{1,40}$")
 _CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,20}$")
 PAYEE_REFS = ("EntityRef", "VendorRef", "CustomerRef")
-ACCOUNT_REFS = ("AccountRef", "DepositToAccountRef", "FromAccountRef", "APAccountRef", "ARAccountRef")
+ACCOUNT_REFS = ("AccountRef", "DepositToAccountRef", "FromAccountRef")
+LEDGER_REFS = ("APAccountRef", "ARAccountRef")  # the payable or receivable: the account only when no account paid or received
 OUTFLOWS = frozenset({"Purchase", "Bill", "BillPayment", "Transfer"})
 ON_BUDGET_TYPES = frozenset({"Bank", "Credit Card"})
 CATEGORY_CLASSES = frozenset({"Revenue", "Expense"})
@@ -203,7 +204,7 @@ def _status(answer: Answer, what: str) -> None:
     if status == 404:
         raise NotFound(f"Intuit answered HTTP 404{fault} to {what}")
     if _retried(status):
-        raise Transient(f"Intuit answered HTTP {status} twice{fault} to {what}: try again later")
+        raise Transient(f"Intuit answered HTTP {status}{fault} to {what}: try again later")
     if 300 <= status < 400:
         raise Refused(f"Intuit answered a redirect (HTTP {status}) to {what}: not followed")
     raise Refused(f"Intuit refused {what}: HTTP {status}{fault}")
@@ -267,11 +268,15 @@ class Session:
             url = checked_url(origin(OAUTH_HOST, self.env) + TOKEN_PATH, self.env)
             body = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": credential.refresh_token}).encode()
             answer = self.client.exchange("POST", url, {"Authorization": credential.basic(), "Content-Type": "application/x-www-form-urlencoded"},
-                                          body, peer="Intuit")
+                                          body, peer="Intuit", retry_5xx=False)  # a 5xx may follow a rotation: never resent
             access, refresh, expires = _token_answer(answer)
             if refresh != credential.refresh_token:
                 newest = replace(credential, refresh_token=refresh)
-                self._store(self.key, newest.dumps())  # the newest refresh token, always: the one just used may be dead now
+                try:
+                    self._store(self.key, newest.dumps())  # the newest refresh token, always: the one just used may be dead now
+                except BooksError as exc:
+                    raise NeedsSetup(f"Intuit rotated the refresh token and the new one was not stored ({exc}): the vault's may be "
+                                     "dead now") from None
                 self.rotations += 1
                 if self._typed is not None:
                     self._typed = newest
@@ -352,7 +357,8 @@ def query(session: Session, entity: str, condition: str = "") -> list[dict]:
     start = 1
     what = f"the {entity} query"
     for _page in range(MAX_PAGES):
-        sql = f"SELECT * FROM {entity}" + (f" WHERE {condition}" if condition else "") + f" STARTPOSITION {start} MAXRESULTS {MAX_RESULTS}"
+        sql = (f"SELECT * FROM {entity}" + (f" WHERE {condition}" if condition else "")
+               + f" ORDERBY Id STARTPOSITION {start} MAXRESULTS {MAX_RESULTS}")  # a stable order, or pages overlap
         response = session.get("/query", what, {"query": sql}).get("QueryResponse")
         if not isinstance(response, dict):
             raise Refused(f"Intuit's answer to {what} has no QueryResponse: the call failed, nothing is listed")
@@ -409,8 +415,8 @@ def _transaction(entity: str, raw: Mapping, cur: Currency) -> dict:
     payee = next((text.field(raw[r].get("name")) for r in PAYEE_REFS if isinstance(raw.get(r), dict)), None)
     nested = [(raw.get(p) or {}).get(r) for p, r in (("CheckPayment", "BankAccountRef"), ("CreditCardPayment", "CCAccountRef"))
               if isinstance(raw.get(p), dict)]
-    account = next((ref for ref in (_ref(raw.get(r), where_) for r in ACCOUNT_REFS) if ref is not None), None) or next(
-        (ref for ref in (_ref(v, where_) for v in nested) if ref is not None), None)
+    candidates = [raw.get(r) for r in ACCOUNT_REFS] + nested + [raw.get(r) for r in LEDGER_REFS]
+    account = next((ref for ref in (_ref(v, where_) for v in candidates) if ref is not None), None)
     splits = []
     lines = raw.get("Line") if raw.get("Line") is not None else []
     if not isinstance(lines, list):
@@ -422,7 +428,7 @@ def _transaction(entity: str, raw: Mapping, cur: Currency) -> dict:
             continue
         lid = line.get("Id") if isinstance(line.get("Id"), str) and ID_RE.match(line["Id"]) else str(n)
         value = cur.exact(line.get("Amount"), f"{where_}, line {lid}")
-        if kind == "JournalEntryLineDetail" and detail.get("PostingType") == "Credit":
+        if kind == "DiscountLineDetail" or (kind == "JournalEntryLineDetail" and detail.get("PostingType") == "Credit"):
             value = _negate(value)
         splits.append({"id": f"{tid}.{lid}", "amount": value, "payee": None, "memo": text.field(line.get("Description")),
                        "category": _ref(detail.get("AccountRef") or detail.get("ItemRef"), where_)})

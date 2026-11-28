@@ -159,6 +159,9 @@ def _repaired(name: str, exc: BooksError, kind: str = store.KIND) -> BooksError:
     """A read's failure, with the repair named when a setup repairs it."""
 
     if kind == store.QB_KIND:
+        if isinstance(exc, NotFound):
+            return NeedsSetup(f"profile {name}: Intuit no longer has its company for this credential ({exc}): "
+                              f"`{REPAIRS[kind].format(profile=name)}` asks for a credential again")
         if isinstance(exc, NeedsSetup):
             return NeedsSetup(f"profile {name}: {exc}: `{REPAIRS[kind].format(profile=name)}` asks for its credential again")
         return exc
@@ -573,7 +576,14 @@ def run_remove(args, env: Mapping[str, str], hooks: Mapping) -> dict:
         agents: dict = {"names": agents_naming(hooks["registry"]() if "registry" in hooks else load_registry(), name)}
     except BooksError as exc:
         agents = {"names": None, "detail": f"{exc}: check by hand which agents name profile {name}"}
-    intuit = _revoke_at_intuit(record, name, env, hooks) if record is not None and record.kind == store.QB_KIND else None
+    sharing = sorted(n for n, r in records.items() if record is not None and n != name and r.credential_key == record.credential_key)
+    if record is not None and record.kind == store.QB_KIND and sharing:
+        intuit = {"outcome": "not_revoked", "detail": f"profile {', '.join(sharing)} still reads with the credential under "
+                                                       f"{record.credential_key}: not revoked"}
+    elif record is not None and record.kind == store.QB_KIND:
+        intuit = _revoke_at_intuit(record, name, env, hooks)
+    else:
+        intuit = None
     if record is None:
         vault_key = {"outcome": "already", "detail": f"no profile {name} on this node: no vault key to remove"}
     elif record.adopted:
