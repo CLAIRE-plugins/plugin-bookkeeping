@@ -194,7 +194,8 @@ def claire_record(action: str, name: str, hooks: Mapping[str, Callable] | None =
                 return {"outcome": "skipped", "detail": "claire_core is not importable here: Claire's profile store was not touched"}
             changed = plugin_profiles.create(PLUGIN, name, kind) if action == "create" else plugin_profiles.remove(PLUGIN, name)
     except Exception as exc:
-        repair = f"claire books:add --profile {name}" if action == "create" else f"claire books:remove --profile {name}"
+        add = "add-quickbooks" if kind == QB_KIND else "add"  # the configure command of the kind: it says the kind once
+        repair = f"claire books:{add} --profile {name}" if action == "create" else f"claire books:remove --profile {name}"
         return {"outcome": "failed", "detail": f"Claire's profile store not changed ({type(exc).__name__}): `{repair}`"}
     if changed == "written":
         return {"outcome": "written", "detail": f"Claire's profile {name} {'created' if action == 'create' else 'removed'}"}

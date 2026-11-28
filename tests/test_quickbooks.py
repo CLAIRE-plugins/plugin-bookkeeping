@@ -496,3 +496,30 @@ def test_a_record_whose_kind_is_not_a_string_is_refused_not_a_crash(acme):
     open(path, "w").write(json.dumps(doc))
     r = node.run("check", "--profile", "acme")
     assert r.code == 2 and "not a bookkeeping profile record" in r.err, r
+
+
+# -- the edges the gatekeeper's first round found ----------------------------------------------------------------------------------
+
+
+def test_a_failed_claire_record_names_the_add_command_of_the_profiles_own_kind(qnode, intuit):
+    company = intuit.company("Acme LLC")
+    qnode.typed.append(typed(intuit.credential(company)))
+
+    def broken(action: str, name: str) -> str:
+        raise OSError("Claire's store is read-only")
+
+    r = qnode.run("add", "--profile", "acme", "--kind", "quickbooks", claire_record=broken)
+    assert r.code == 0 and r.doc["claire"]["outcome"] == "failed", r
+    assert "`claire books:add-quickbooks --profile acme`" in r.doc["claire"]["detail"], r.doc["claire"]
+    assert store.claire_record("create", "home", {"claire_record": broken})["detail"].endswith("`claire books:add --profile home`")
+
+
+def test_a_transfer_into_the_account_is_listed_for_it(acme):
+    node, company, _ = acme
+    savings = company.account("Savings")
+    company.add("Transfer", {"TxnDate": "2026-11-05", "Amount": 100.0, "FromAccountRef": company.ref(company.accounts[0]["Id"]),
+                             "ToAccountRef": company.ref(savings)})
+    into = node.run("transactions", "--profile", "acme", "--account", "Savings", "--include-transfers")
+    assert into.code == 0 and [t["id"] for t in into.doc["items"]] == ["Transfer-1"], into
+    out = node.run("transactions", "--profile", "acme", "--account", "Checking", "--include-transfers")
+    assert "Transfer-1" in [t["id"] for t in out.doc["items"]], out

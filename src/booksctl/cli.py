@@ -231,7 +231,8 @@ def run_transactions(args, env: Mapping[str, str], hooks: Mapping) -> dict:
         except BooksError as exc:
             raise _repaired(name, exc, record.kind) from None
         if account_id is not None:
-            items = [t for t in items if t["account"] is not None and t["account"]["id"] == account_id]
+            items = [t for t in items if (t["account"] is not None and t["account"]["id"] == account_id)
+                     or (t["transfer"] is not None and t["transfer"]["account_id"] == account_id)]  # a transfer into it too
     else:
         token, client = _token(record, name, hooks), _client(env, hooks)
         try:

@@ -72,7 +72,7 @@ Every verb but `add` reads the profile's kind from its record; `add --kind ynab|
 `kind` is `quickbooks` and `budget` is the company `{id: realm id, name}`. `accounts` is the chart of accounts, inactive ones as
 `closed`; `on_budget` is true for Bank and Credit Card accounts; `cleared_balance` and `uncleared_balance` are null (QuickBooks keeps
 none). `categories` are the income and expense accounts (`group` is the account type, `budgeted` and `activity` null, `balance` the
-account's). `transactions` reads Purchase, Bill, BillPayment, JournalEntry, Invoice, Payment, SalesReceipt, Deposit and Transfer
+account's). `--account` also lists a Transfer into the account. `transactions` reads Purchase, Bill, BillPayment, JournalEntry, Invoice, Payment, SalesReceipt, Deposit and Transfer
 (`ORDERBY Id STARTPOSITION`/`MAXRESULTS 1000`, at most 20 pages each); an item's `id` is `<Entity>-<Id>`, money out is negative (a Purchase with
 `Credit` is money in), `account` is the account that paid or received (Accounts Payable or Receivable only when none did), `splits`
 are its lines (a JournalEntry credit and a discount negative), `category` is the one line's when there is one,
