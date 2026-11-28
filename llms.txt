@@ -1,0 +1,12 @@
+# plugin-bookkeeping
+
+> The bookkeeping plugin of Claire: `booksctl` (package `booksctl`, plugin `bookkeeping`, alias `books`), one profile, one YNAB budget;
+> an agent reads accounts, categories, transactions and month reports of the profile its registry entry names. Read-only.
+
+- [README](README.md): install (`claire plugin install bookkeeping --as books`), adding a budget (a hidden prompt or `--vault-key`), granting an agent (`claire books:<command> --profile <p> *`), the bounds
+- [Manifest](src/booksctl/plugin.yaml): installation manifest, version 2 (ADR-049)
+- [Tool document](src/booksctl/docs/tool/booksctl.md): what each `booksctl` verb is for and its output; `booksctl --agent-help` prints it
+
+## Context keywords
+
+booksctl, bookkeeping, books, ynab, budget, transactions, report, plugin, plugin.yaml, profile, --profile, vault key, readiness, minor units
