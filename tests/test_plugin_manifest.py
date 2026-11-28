@@ -30,6 +30,7 @@ PROFILE = "{profile}"
 SECRET_NAME = re.compile(r"pass(word|phrase)?|secret|token|api_?key|credential", re.I)
 COMMANDS = {  # name → (execution, effect, actor; None = absent = operator)
     "add": ("profile_owner", "configure", None),
+    "add-quickbooks": ("profile_owner", "configure", None),
     "check": ("profile_owner", "read", None),
     "list": ("selected_node", "read", None),
     "remove": ("profile_owner", "revoke", None),
@@ -73,12 +74,13 @@ def test_version_2_named_bookkeeping_alias_books_on_operator_machines_only():
     assert doc["executables"] == list(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]) == ["booksctl"]
 
 
-def test_the_kind_is_ynab_by_secret_input_checked_by_booksctl_check_and_readiness_is_its_exit_codes():
+def test_the_kinds_are_ynab_and_quickbooks_by_secret_input_checked_by_booksctl_check_and_readiness_is_its_exit_codes():
     doc = manifest()
-    kind = doc["profile_kinds"]["ynab"]
-    assert set(doc["profile_kinds"]) == {"ynab"}
-    assert kind["auth"] == {"method": "secret_input", "target": "profile_owner"}
-    assert kind["check"] == ["booksctl", "check", "--profile", PROFILE]
+    assert set(doc["profile_kinds"]) == {"ynab", "quickbooks"}
+    for kind in doc["profile_kinds"].values():
+        assert kind["auth"] == {"method": "secret_input", "target": "profile_owner"}
+        assert kind["check"] == ["booksctl", "check", "--profile", PROFILE]
+    kind = doc["profile_kinds"]["quickbooks"]
     assert doc["readiness"] == {"ready": [0], "needs_setup": [NeedsSetup.exit_code], "retry": [Transient.exit_code]} == {
         "ready": [0], "needs_setup": [1], "retry": [75]}
     args = _parser().parse_args([w.replace(PROFILE, "home") for w in kind["check"][1:]])
@@ -91,8 +93,17 @@ def test_the_commands_are_the_issues_table():
     for name, command in commands.items():
         if name == "list":
             assert command["run"] == ["booksctl", "list"]
+        elif name == "add-quickbooks":
+            assert command["run"] == ["booksctl", "add", "--profile", PROFILE, "--kind", "quickbooks"]
         else:
             assert command["run"] == ["booksctl", name, "--profile", PROFILE], name
+
+
+def test_each_configure_command_says_its_one_kind_so_the_kind_is_never_typed_twice():
+    commands = manifest()["commands"]
+    assert {n: c.get("kinds") for n, c in commands.items() if c["effect"] == "configure"} == {
+        "add": ["ynab"], "add-quickbooks": ["quickbooks"]}
+    assert all("kinds" not in c for c in commands.values() if c["effect"] != "configure")
 
 
 def test_no_command_takes_stdin_and_no_parameter_is_a_secret():
@@ -113,7 +124,11 @@ def test_each_parameter_reaches_booksctl():
     assert _parser().parse_args(words(commands["report"], {"month": "2026-11"})[1:]).month == "2026-11"
     assert commands["report"]["params"]["month"]["required"] is True
     add = _parser().parse_args(words(commands["add"], {"budget": "Home", "vault_key": "YNAB_PAT", "rotate": True})[1:])
-    assert (add.budget, add.vault_key, add.rotate) == ("Home", "YNAB_PAT", True)
+    assert (add.budget, add.vault_key, add.rotate, add.kind) == ("Home", "YNAB_PAT", True, None)  # None: the record's kind, else ynab
+    qb = _parser().parse_args(words(commands["add-quickbooks"], {"vault_key": "QB_ACME", "rotate": True, "sandbox": True})[1:])
+    assert (qb.verb, qb.kind, qb.vault_key, qb.rotate, qb.sandbox) == ("add", "quickbooks", "QB_ACME", True, True)
+    bare = _parser().parse_args(words(commands["add-quickbooks"], {})[1:])
+    assert (bare.kind, bare.vault_key, bare.rotate, bare.sandbox) == ("quickbooks", None, False, False)
     for name in ("check", "remove", "accounts", "categories", "list"):
         assert _parser().parse_args(words(commands[name], {})[1:]).verb == name
 
@@ -161,8 +176,11 @@ def test_claire_plugin_validate_accepts_the_manifest(claire):
 
 @pytest.mark.parametrize("old,new,where", [
     ("    effect: revoke\n", "    effect: revoke\n    actor: agent\n", "commands.remove"),
-    ("    effect: configure\n", "    effect: configure\n    actor: agent\n", "commands.add"),
-    ("      vault_key:\n", "      api_token:\n        type: string\n        option: --api-token\n      vault_key:\n", "commands.add.params.api_token"),
+    ("    effect: configure\n    kinds: [ynab]\n", "    effect: configure\n    kinds: [ynab]\n    actor: agent\n", "commands.add"),
+    ("    effect: configure\n    kinds: [quickbooks]\n", "    effect: configure\n    kinds: [quickbooks]\n    actor: agent\n",
+     "commands.add-quickbooks"),
+    ("      budget:\n", "      api_token:\n        type: string\n        option: --api-token\n      budget:\n", "commands.add.params.api_token"),
+    ("    kinds: [quickbooks]\n", "    kinds: [quickbooks, freshbooks]\n", "commands.add-quickbooks"),
     ("  require: [personal]\n", "  require: [personnal]\n", "runs_on"),
 ])
 def test_the_validator_refuses_each_broken_copy_naming_the_place(claire, tmp_path, old, new, where):

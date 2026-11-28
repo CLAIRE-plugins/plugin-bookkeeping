@@ -168,7 +168,7 @@ def acme(qnode, intuit):
 
     company = intuit.company("Acme LLC")
     bank = company.account("Checking", balance="1234.56")
-    sales = company.account("Sales", type_="Income", classification="Revenue", balance="5000.00")
+    company.account("Sales", type_="Income", classification="Revenue", balance="5000.00")
     supplies = company.account("Supplies", type_="Expense", classification="Expense", balance="321.10")
     company.add("Purchase", {"TxnDate": "2026-11-01", "TotalAmt": 12.34, "AccountRef": company.ref(bank), "PrivateNote": "paper",
                              "EntityRef": {"value": "7", "name": "Office Depot", "type": "Vendor"}, "PaymentType": "Cash",
