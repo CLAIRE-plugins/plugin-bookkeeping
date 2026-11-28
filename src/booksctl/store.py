@@ -1,9 +1,11 @@
 """booksctl's own profiles, kept on the node that holds them, as plugin-discord keeps its webhooks.
 
-A **profile** is a name (`home`) for one YNAB budget seen through one token; a node holds any number of them. Its record is
-`{kind: ynab, credentialKey, adopted, budgetId, budgetName, currency, decimalDigits}`: the vault key's **name** (never its value),
-whether `add` adopted a key that already existed (`--vault-key`: `remove` keeps it) or created it (`remove` deletes it), and the
-budget pinned at `add` with its currency. One file, `<XDG_STATE_HOME>/claire/bookkeeping/profiles.json` (`BOOKSCTL_PROFILES`
+A **profile** is a name (`home`) for one YNAB budget seen through one token, or one QuickBooks company (realm) seen through one
+credential; a node holds any number of them. Its record is `{kind: ynab, credentialKey, adopted, budgetId, budgetName, currency,
+decimalDigits}` or `{kind: quickbooks, credentialKey, adopted, realmId, companyName, currency, decimalDigits, sandbox}`: the vault
+key's **name** (never its value), whether `add` adopted a key that already existed (`--vault-key`: `remove` keeps it) or created it
+(`remove` deletes it), and the budget or company pinned at `add` with its currency (`budget_id` / `budget_name` in `Record` either
+way: the realm id and the company's name for a QuickBooks one). One file, `<XDG_STATE_HOME>/claire/bookkeeping/profiles.json` (`BOOKSCTL_PROFILES`
 overrides the path), version 1, written atomically with mode 0600 under a lock, by booksctl alone.
 
 Claire's record of the same profile (`state_dir()/plugin_profiles/bookkeeping.json`, `claire_core.plugin_profiles`) is written by
@@ -27,11 +29,15 @@ from .errors import Broken, UsageError
 STORE_VERSION = 1
 PLUGIN = "bookkeeping"
 KIND = "ynab"
+QB_KIND = "quickbooks"
+KINDS = (KIND, QB_KIND)
 PROFILE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 ISO_RE = re.compile(r"^[A-Z]{3}$")
-_KEYS = frozenset({"kind", "credentialKey", "adopted", "budgetId", "budgetName", "currency", "decimalDigits"})
+_KEYS = {KIND: frozenset({"kind", "credentialKey", "adopted", "budgetId", "budgetName", "currency", "decimalDigits"}),
+         QB_KIND: frozenset({"kind", "credentialKey", "adopted", "realmId", "companyName", "currency", "decimalDigits", "sandbox"})}
+_PREFIX = {KIND: "BOOKS_YNAB_", QB_KIND: "BOOKS_QB_"}
 
 
 def check_name(name: object) -> str:
@@ -46,10 +52,10 @@ def check_key(key: object) -> str:
     return key
 
 
-def own_key(name: str) -> str:
-    """The vault key `add` creates for a profile: `BOOKS_YNAB_<PROFILE>`."""
+def own_key(name: str, kind: str = KIND) -> str:
+    """The vault key `add` creates for a profile: `BOOKS_YNAB_<PROFILE>`, or `BOOKS_QB_<PROFILE>` for a QuickBooks one."""
 
-    return "BOOKS_YNAB_" + check_name(name).upper().replace("-", "_")
+    return _PREFIX[kind] + check_name(name).upper().replace("-", "_")
 
 
 def path(env: Mapping[str, str]) -> Path:
@@ -68,23 +74,33 @@ class Record:
     budget_name: str
     currency: str
     decimal_digits: int
+    kind: str = KIND
+    sandbox: bool = False
 
     def as_dict(self) -> dict:
-        return {"kind": KIND, "credentialKey": self.credential_key, "adopted": self.adopted, "budgetId": self.budget_id,
-                "budgetName": self.budget_name, "currency": self.currency, "decimalDigits": self.decimal_digits}
+        common = {"kind": self.kind, "credentialKey": self.credential_key, "adopted": self.adopted}
+        if self.kind == QB_KIND:
+            return {**common, "realmId": self.budget_id, "companyName": self.budget_name, "currency": self.currency,
+                    "decimalDigits": self.decimal_digits, "sandbox": self.sandbox}
+        return {**common, "budgetId": self.budget_id, "budgetName": self.budget_name, "currency": self.currency, "decimalDigits": self.decimal_digits}
 
 
 def _parse(where: str, raw: object) -> Record:
-    if not isinstance(raw, dict) or set(raw) != _KEYS or raw["kind"] != KIND:
-        raise Broken(f"{where}: not a bookkeeping profile record (keys: {', '.join(sorted(_KEYS))}, kind {KIND})")
-    key, adopted, budget, name = raw["credentialKey"], raw["adopted"], raw["budgetId"], raw["budgetName"]
-    currency, digits = raw["currency"], raw["decimalDigits"]
+    kind = raw.get("kind") if isinstance(raw, dict) else None
+    if not isinstance(kind, str) or kind not in _KEYS or set(raw) != _KEYS[kind]:
+        shapes = "; ".join(f"kind {k}: {', '.join(sorted(v))}" for k, v in _KEYS.items())
+        raise Broken(f"{where}: not a bookkeeping profile record ({shapes})")
+    qb = kind == QB_KIND
+    key, adopted = raw["credentialKey"], raw["adopted"]
+    budget, name = (raw["realmId"], raw["companyName"]) if qb else (raw["budgetId"], raw["budgetName"])
+    currency, digits, sandbox = raw["currency"], raw["decimalDigits"], raw.get("sandbox", False)
     if (not isinstance(key, str) or not KEY_RE.match(key) or not isinstance(adopted, bool) or not isinstance(budget, str)
-            or not ID_RE.match(budget) or not isinstance(name, str) or not isinstance(currency, str) or type(digits) is not int):
+            or not ID_RE.match(budget) or not isinstance(name, str) or not isinstance(currency, str) or type(digits) is not int
+            or not isinstance(sandbox, bool)):
         raise Broken(f"{where}: a field is not of its type (credentialKey a key name, adopted a boolean, budgetId an id, decimalDigits an integer)")
     if not ISO_RE.match(currency) or not 0 <= digits <= 3:
         raise Broken(f"{where}: `currency` is not an ISO code or `decimalDigits` is not 0 to 3")
-    return Record(key, adopted, budget, name, currency, digits)
+    return Record(key, adopted, budget, name, currency, digits, kind, sandbox)
 
 
 def load(env: Mapping[str, str]) -> dict[str, Record]:
@@ -163,7 +179,7 @@ def remove(env: Mapping[str, str], name: str) -> str:
 # ----------------------------------------------------------------------------- Claire's record of the same profile
 
 
-def claire_record(action: str, name: str, hooks: Mapping[str, Callable] | None = None) -> dict:
+def claire_record(action: str, name: str, hooks: Mapping[str, Callable] | None = None, kind: str = KIND) -> dict:
     """`create` or `remove` Claire's record of `name`: {outcome: written|already|skipped|failed, detail}. Never raises: the profile
     is booksctl's whatever Claire's store says, and a failure is reported with its repair."""
 
@@ -176,9 +192,10 @@ def claire_record(action: str, name: str, hooks: Mapping[str, Callable] | None =
                 from claire_core import plugin_profiles  # type: ignore[import-not-found]
             except ImportError:
                 return {"outcome": "skipped", "detail": "claire_core is not importable here: Claire's profile store was not touched"}
-            changed = plugin_profiles.create(PLUGIN, name, KIND) if action == "create" else plugin_profiles.remove(PLUGIN, name)
+            changed = plugin_profiles.create(PLUGIN, name, kind) if action == "create" else plugin_profiles.remove(PLUGIN, name)
     except Exception as exc:
-        repair = f"claire books:add --profile {name}" if action == "create" else f"claire books:remove --profile {name}"
+        add = "add-quickbooks" if kind == QB_KIND else "add"  # the configure command of the kind: it says the kind once
+        repair = f"claire books:{add} --profile {name}" if action == "create" else f"claire books:remove --profile {name}"
         return {"outcome": "failed", "detail": f"Claire's profile store not changed ({type(exc).__name__}): `{repair}`"}
     if changed == "written":
         return {"outcome": "written", "detail": f"Claire's profile {name} {'created' if action == 'create' else 'removed'}"}

@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from fakes.intuit import Company, FakeIntuit  # noqa: E402
 from fakes.ynab import Budget, FakeYnab  # noqa: E402
 
 from booksctl.cli import main  # noqa: E402
@@ -96,6 +97,22 @@ class Node:
         store.put(self.env, name, store.Record(key, adopted, budget.id, budget.name, budget.iso_code, budget.decimal_digits))
         return key
 
+    def qb_profile(self, name: str, company: Company, credential: dict, *, key: str | None = None, adopted: bool = False,
+                   sandbox: bool = False) -> str:
+        """QuickBooks profile `name` written into this node's store as `add --kind quickbooks` writes it, its credential JSON in the
+        vault; the vault key."""
+
+        from booksctl import store
+
+        key = key or store.own_key(name, store.QB_KIND)
+        self.vault.values[key] = json.dumps(credential)
+        store.put(self.env, name, store.Record(key, adopted, company.realm, company.name, company.currency, 2, kind=store.QB_KIND,
+                                               sandbox=sandbox))
+        return key
+
+    def credential(self, key: str) -> dict:
+        return json.loads(self.vault.values[key])
+
     def store_text(self) -> str:
         path = Path(self.env["BOOKSCTL_PROFILES"])
         return path.read_text() if path.exists() else ""
@@ -127,3 +144,41 @@ def books(node, fake):
     budget.transaction(checking, "2026-11-03", -45_670, payee="Market", category_id=groceries, id="t-0003")
     node.profile("home", budget, token)
     return node, budget, token
+
+
+@pytest.fixture
+def intuit():
+    server = FakeIntuit()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def qnode(node, intuit):
+    """A node that reaches both fakes: YNAB's and Intuit's."""
+
+    node.env.update(intuit.env())
+    return node
+
+
+@pytest.fixture
+def acme(qnode, intuit):
+    """One ready QuickBooks profile `acme`: a company with a bank account, two income/expense accounts and a few transactions;
+    (node, company, the credential as pasted)."""
+
+    company = intuit.company("Acme LLC")
+    bank = company.account("Checking", balance="1234.56")
+    company.account("Sales", type_="Income", classification="Revenue", balance="5000.00")
+    supplies = company.account("Supplies", type_="Expense", classification="Expense", balance="321.10")
+    company.add("Purchase", {"TxnDate": "2026-11-01", "TotalAmt": 12.34, "AccountRef": company.ref(bank), "PrivateNote": "paper",
+                             "EntityRef": {"value": "7", "name": "Office Depot", "type": "Vendor"}, "PaymentType": "Cash",
+                             "Line": [{"Id": "1", "Amount": 12.34, "Description": "paper", "DetailType": "AccountBasedExpenseLineDetail",
+                                       "AccountBasedExpenseLineDetail": {"AccountRef": company.ref(supplies)}}]})
+    company.add("SalesReceipt", {"TxnDate": "2026-11-02", "TotalAmt": 2500.0, "DepositToAccountRef": company.ref(bank),
+                                 "CustomerRef": {"value": "3", "name": "Client Co"},
+                                 "Line": [{"Id": "1", "Amount": 2500.0, "DetailType": "SalesItemLineDetail",
+                                           "SalesItemLineDetail": {"ItemRef": {"value": "1", "name": "Services"}}},
+                                          {"Amount": 2500.0, "DetailType": "SubTotalLineDetail", "SubTotalLineDetail": {}}]})
+    credential = intuit.credential(company)
+    qnode.qb_profile("acme", company, credential)
+    return qnode, company, credential
