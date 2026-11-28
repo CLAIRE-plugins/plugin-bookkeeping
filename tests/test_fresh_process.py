@@ -143,3 +143,56 @@ def test_fresh_process_agent_help(tmp_path, fake):
     env = _env(tmp_path, fake, {})
     proc = subprocess.run([sys.executable, "-m", "booksctl", "--agent-help"], env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0 and proc.stdout.startswith("# booksctl"), proc.stderr
+
+
+# -- the quickbooks kind (#2): `booksctl check` exits 0, 1 and 75 against the fake's three modes ----------------------------------
+
+CLAIRE_STUB = '''#!{python}
+"""A stand-in for `claire auth set|remove KEY` (the value on stdin) over the stub vault: never the operator's vault."""
+import json, os, sys
+path = os.environ["STUB_VAULT"]
+args = sys.argv[1:]
+values = json.load(open(path))
+if args[:2] == ["auth", "set"] and len(args) == 3:
+    values[args[2]] = sys.stdin.read()
+elif args[:2] == ["auth", "remove"] and len(args) == 3:
+    if values.pop(args[2], None) is None:
+        sys.exit(1)
+else:
+    sys.exit(2)
+json.dump(values, open(path, "w"))
+'''
+
+
+def _qb_env(tmp_path: Path, yfake, intuit, values: dict) -> dict:
+    env = _env(tmp_path, yfake, values)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "claire"
+    stub.write_text(CLAIRE_STUB.format(python=sys.executable))
+    stub.chmod(0o755)
+    return {**env, **intuit.env(), "PATH": os.pathsep.join([str(bin_dir), env["PATH"]])}
+
+
+def test_fresh_process_quickbooks_check_exits_0_1_and_75_against_the_fakes_three_modes(tmp_path, fake, intuit):
+    company = intuit.company("Acme LLC")
+    credential = intuit.credential(company)
+    env = _qb_env(tmp_path, fake, intuit, {"BOOKS_QB_ACME": json.dumps(credential)})
+    store.put(env, "acme", store.Record("BOOKS_QB_ACME", False, company.realm, "Acme LLC", "USD", 2, kind=store.QB_KIND))
+    intuit.token_delay_s = 0.6  # long enough for the ps scan to see the process
+    ready, seen = _run(env, credential["client_secret"], "check", "--profile", "acme")
+    assert ready.returncode == 0 and json.loads(ready.stdout)["readiness"] == "ready", ready.stderr
+    assert seen.get("running") and not seen.get("leak")
+    persisted = json.loads(json.loads(Path(env["STUB_VAULT"]).read_text())["BOOKS_QB_ACME"])
+    assert persisted["refresh_token"] in intuit.live and persisted["refresh_token"] != credential["refresh_token"]
+    intuit.token_delay_s = 0.0
+    intuit.token_status = 503
+    down = subprocess.run([sys.executable, "-m", "booksctl", "check", "--profile", "acme"], env=env, capture_output=True, text=True, timeout=60)
+    assert down.returncode == 75 and json.loads(down.stdout) == {"profile": "acme", "readiness": "retry"}, down.stderr
+    intuit.token_status = None
+    intuit.revoke_all()
+    revoked = subprocess.run([sys.executable, "-m", "booksctl", "check", "--profile", "acme"], env=env, capture_output=True, text=True, timeout=60)
+    assert revoked.returncode == 1 and "add-quickbooks --profile acme --force" in revoked.stderr, revoked.stderr
+    for p in (ready, down, revoked):
+        for secret in (credential["client_secret"], credential["refresh_token"], persisted["refresh_token"]):
+            assert secret not in p.stdout + p.stderr

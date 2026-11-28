@@ -8,6 +8,8 @@
   `Transient` (exit 75).
 - **No text built here holds the token or YNAB's free-text `detail`**: statuses, YNAB's error `name` when it is a plain word, and
   exception class names only, never `from` the `urllib` exception.
+- **`exchange`** is the same transport for another service's caller (Intuit's, `quickbooks.py`, which judges its own allow-list and
+  statuses): any method, a body, the same timeout, read cap, no redirect, no proxy and one retry.
 """
 
 from __future__ import annotations
@@ -130,9 +132,7 @@ class Client:
         self.calls = 0
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())  # no proxy, ever
 
-    def _once(self, url: str, token: str) -> tuple[Answer, Mapping[str, str]]:
-        req = urllib.request.Request(url, method="GET", headers={"User-Agent": USER_AGENT, "Accept": "application/json",
-                                                                 "Authorization": f"Bearer {token}"})
+    def _once(self, req: urllib.request.Request, peer: str = "YNAB") -> tuple[Answer, Mapping[str, str]]:
         self.calls += 1
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
@@ -147,9 +147,22 @@ class Client:
         except (urllib.error.URLError, http.client.HTTPException, OSError, socket.timeout) as exc:
             reason = getattr(exc, "reason", None)
             if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
-                raise Transient(f"YNAB did not answer within {self.timeout:g} s: timed out, try again later") from None
+                raise Transient(f"{peer} did not answer within {self.timeout:g} s: timed out, try again later") from None
             kind = type(reason).__name__ if isinstance(reason, BaseException) else type(exc).__name__
-            raise Transient(f"network: the request to YNAB failed ({kind}): try again later") from None
+            raise Transient(f"network: the request to {peer} failed ({kind}): try again later") from None
+
+    def exchange(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None, *, peer: str) -> Answer:
+        """One request to a URL the caller has already judged, its 429/5xx retried once after `Retry-After` (capped); the answer,
+        whatever its status — the caller reads it. A network error or a timeout is `Transient`."""
+
+        def request() -> urllib.request.Request:
+            return urllib.request.Request(url, data=body, method=method, headers={"User-Agent": USER_AGENT, "Accept": "application/json", **headers})
+
+        answer, got = self._once(request(), peer)
+        if _retried(answer.status):
+            self.sleep(_retry_delay(got))
+            answer, got = self._once(request(), peer)
+        return answer
 
     def get(self, path: str, token: str, *, what: str, query: Mapping[str, str] | None = None) -> dict:
         """YNAB's `data` object for one GET under `/v1`, its 429/5xx retried once. The status decides: 2xx → the `data` object (an
@@ -158,10 +171,7 @@ class Client:
 
         url = origin(self.env) + API + path + (f"?{urllib.parse.urlencode(query)}" if query else "")
         url = checked_url(url, self.env)
-        answer, headers = self._once(url, token)
-        if _retried(answer.status):
-            self.sleep(_retry_delay(headers))
-            answer, headers = self._once(url, token)
+        answer = self.exchange("GET", url, {"Authorization": f"Bearer {token}"}, peer="YNAB")
         status = answer.status
         if 200 <= status < 300:
             if answer.overflow:
