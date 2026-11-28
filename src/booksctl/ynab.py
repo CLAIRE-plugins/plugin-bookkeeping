@@ -111,7 +111,7 @@ def accounts(client: Client, token: str, budget_id: str, cur: Currency) -> list[
 def _category(raw: Mapping, cur: Currency, group: object) -> dict:
     cid = _id(raw.get("id"), "a category")
     where = f"category {cid}"
-    return {"id": cid, "name": text.field(raw.get("name")), "group": text.field(raw.get("category_group_name", group)),
+    return {"id": cid, "name": text.field(raw.get("name")), "group": text.field(raw.get("category_group_name") or group),
             "hidden": raw.get("hidden") is True, "budgeted": cur.amount(raw.get("budgeted"), where),
             "activity": cur.amount(raw.get("activity"), where), "balance": cur.amount(raw.get("balance"), where)}
 

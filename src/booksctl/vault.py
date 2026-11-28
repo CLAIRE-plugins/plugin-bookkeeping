@@ -28,7 +28,10 @@ def resolve(key: str) -> str:
 
 
 def store(key: str, value: str) -> None:
-    proc = subprocess.run(["claire", "auth", "set", key], input=value, text=True, capture_output=True, check=False)
+    try:
+        proc = subprocess.run(["claire", "auth", "set", key], input=value, text=True, capture_output=True, check=False)
+    except OSError as exc:
+        raise Broken(f"claire auth set {key} could not run ({type(exc).__name__}): nothing stored") from None
     if proc.returncode != 0:
         raise Broken(f"claire auth set {key} failed (exit {proc.returncode}): nothing stored")
 
@@ -36,7 +39,10 @@ def store(key: str, value: str) -> None:
 def drop(key: str) -> str:
     """`removed`, or `already` when the vault has no such key (exit 1 of `claire auth remove`)."""
 
-    proc = subprocess.run(["claire", "auth", "remove", key], text=True, capture_output=True, check=False)
+    try:
+        proc = subprocess.run(["claire", "auth", "remove", key], text=True, capture_output=True, check=False)
+    except OSError as exc:
+        raise Broken(f"claire auth remove {key} could not run ({type(exc).__name__})") from None
     if proc.returncode == 0:
         return "removed"
     if proc.returncode == 1:

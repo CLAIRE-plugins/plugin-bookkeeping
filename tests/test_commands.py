@@ -155,3 +155,27 @@ def test_agent_help_prints_the_tool_document(node):
     assert r.code == 0 and r.out.startswith("# booksctl") and "## Exit codes" in r.out, r
     for verb in ("add", "check", "list", "remove", "accounts", "categories", "transactions", "report"):
         assert f"`booksctl {verb}" in r.out, verb
+
+
+def test_help_goes_to_the_stream_main_is_given(node):
+    r = node.run("accounts", "--help")
+    assert r.code == 0 and "--profile" in r.out, r
+
+
+def test_a_null_group_name_falls_back_to_the_enclosing_group(books):
+    node, budget, _ = books
+    budget.groups[0]["categories"][0]["category_group_name"] = None
+    r = node.run("categories", "--profile", "home")
+    assert r.doc["items"][0]["group"] == "Everyday", r
+
+
+def test_a_damaged_store_currency_is_broken_not_blamed_on_ynab(books, fake):
+    import json as _json
+    from pathlib import Path
+    node, _, _ = books
+    path = Path(node.env["BOOKSCTL_PROFILES"])
+    doc = _json.loads(path.read_text())
+    doc["profiles"]["home"]["currency"] = "usd"
+    path.write_text(_json.dumps(doc))
+    r = node.run("accounts", "--profile", "home")
+    assert r.code == 2 and "profiles" in r.err and "YNAB" not in r.err and fake.requests == [], r

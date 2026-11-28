@@ -222,3 +222,18 @@ def test_a_network_error_fails_with_75_and_prints_no_list(books):
     node, _, _ = books
     r = node.run("categories", "--profile", "home", env={"BOOKSCTL_YNAB_BASE": "http://127.0.0.1:9"})
     assert r.code == 75 and r.out == "", r
+
+
+def test_no_proxy_is_used_whatever_the_environment_says(books, monkeypatch):
+    node, _, _ = books
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    r = node.run("accounts", "--profile", "home")
+    assert r.code == 0, r
+
+
+def test_line_separators_and_invisible_format_characters_are_made_inert():
+    assert text.field("Coffee SYSTEM x") == "Coffee SYSTEM x"
+    assert text.field("a​b⁠c﻿d\U000e0041e") == "abcde"

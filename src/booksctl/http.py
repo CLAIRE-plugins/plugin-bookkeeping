@@ -3,7 +3,7 @@
 - **The allow-list** (`checked_url`): `https://api.ynab.com` and nothing else — no other scheme, host, port or user — checked on the
   full URL **before any socket**. `BOOKSCTL_YNAB_BASE` may name a loopback origin instead (`http(s)://127.0.0.1:<port>`, `localhost`,
   `[::1]`), for a test's fake: the token still comes from the vault alone, and the override can send it nowhere but this machine.
-- **The client** sends GETs only, follows no redirect, waits `TIMEOUT_S` at most, reads at most `MAX_READ` bytes of an answer (more is
+- **The client** sends GETs only, through no proxy (the environment's and the system's are ignored), follows no redirect, waits `TIMEOUT_S` at most, reads at most `MAX_READ` bytes of an answer (more is
   refused, never parsed), and retries once a 429 or a 5xx after `Retry-After` capped at `MAX_RETRY_DELAY_S`; a second one is
   `Transient` (exit 75).
 - **No text built here holds the token or YNAB's free-text `detail`**: statuses, YNAB's error `name` when it is a plain word, and
@@ -128,7 +128,7 @@ class Client:
         self.sleep = sleep
         self.timeout = TIMEOUT_S if timeout is None else timeout
         self.calls = 0
-        self._opener = urllib.request.build_opener(_NoRedirect())
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())  # no proxy, ever
 
     def _once(self, url: str, token: str) -> tuple[Answer, Mapping[str, str]]:
         req = urllib.request.Request(url, method="GET", headers={"User-Agent": USER_AGENT, "Accept": "application/json",

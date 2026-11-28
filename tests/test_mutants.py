@@ -21,7 +21,7 @@ MUTANTS = {
                    '    raise UsageError(f"booksctl talks to https://{HOST} only ({BASE_ENV}: a loopback origin, for a fake): refused before any socket")',
                    "    return url",
                    ["test_allow_list_accepts_api_ynab_com_over_https_only", "test_allow_list_refuses_a_non_loopback_override_before_any_socket"]),
-    "redirect": ("http.py", "urllib.request.build_opener(_NoRedirect())", "urllib.request.build_opener()",
+    "redirect": ("http.py", "urllib.request.ProxyHandler({}), _NoRedirect())", "urllib.request.ProxyHandler({}))",
                  ["test_redirect_is_refused_and_not_followed"]),
     "timeout": ("http.py", "self._opener.open(req, timeout=self.timeout)", "self._opener.open(req, timeout=None)",
                 ["test_timeout_is_ten_seconds_and_a_slow_answer_is_transient"]),

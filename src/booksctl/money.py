@@ -20,7 +20,7 @@ class Currency:
     digits: int
 
     def __post_init__(self) -> None:
-        if not ISO_RE.match(self.code) or type(self.digits) is not int or not 0 <= self.digits <= 3:
+        if not isinstance(self.code, str) or not ISO_RE.match(self.code) or type(self.digits) is not int or not 0 <= self.digits <= 3:
             raise Refused("YNAB's currency format is not an ISO code with 0 to 3 decimal digits: refused")
 
     def amount(self, milli: object, where: str) -> dict:

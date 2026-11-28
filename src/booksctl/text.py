@@ -1,7 +1,8 @@
 """YNAB's free text — payee, memo, account, category and group names, ids — is untrusted data, read by an agent: made inert here.
 
-`field` keeps one line: a tab, newline or carriage return becomes a space, every other C0/C1 control character goes, and so do the
-bidi embeddings, overrides, isolates and marks that make a line read otherwise than it is; the result is capped at `MAX_FIELD`
+`field` keeps one line: a tab, newline, carriage return or line/paragraph separator (U+2028, U+2029) becomes a space, every other
+C0/C1 control character goes, and so does every invisible format character (category Cf: the bidi embeddings, overrides, isolates
+and marks that make a line read otherwise than it is, zero-width characters, tag characters); the result is capped at `MAX_FIELD`
 characters. Nothing here interprets the text.
 """
 
@@ -19,9 +20,10 @@ def field(value: object) -> str | None:
         return None
     out = []
     for ch in str(value):
-        if ch in SPACES:
+        category = unicodedata.category(ch)
+        if ch in SPACES or category in ("Zl", "Zp"):
             out.append(" ")
-        elif ch in BIDI or unicodedata.category(ch) == "Cc":
+        elif ch in BIDI or category in ("Cc", "Cf"):
             continue
         else:
             out.append(ch)

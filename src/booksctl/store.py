@@ -30,6 +30,7 @@ KIND = "ynab"
 PROFILE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+ISO_RE = re.compile(r"^[A-Z]{3}$")
 _KEYS = frozenset({"kind", "credentialKey", "adopted", "budgetId", "budgetName", "currency", "decimalDigits"})
 
 
@@ -81,6 +82,8 @@ def _parse(where: str, raw: object) -> Record:
     if (not isinstance(key, str) or not KEY_RE.match(key) or not isinstance(adopted, bool) or not isinstance(budget, str)
             or not ID_RE.match(budget) or not isinstance(name, str) or not isinstance(currency, str) or type(digits) is not int):
         raise Broken(f"{where}: a field is not of its type (credentialKey a key name, adopted a boolean, budgetId an id, decimalDigits an integer)")
+    if not ISO_RE.match(currency) or not 0 <= digits <= 3:
+        raise Broken(f"{where}: `currency` is not an ISO code or `decimalDigits` is not 0 to 3")
     return Record(key, adopted, budget, name, currency, digits)
 
 

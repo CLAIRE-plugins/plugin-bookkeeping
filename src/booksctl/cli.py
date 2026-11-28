@@ -14,6 +14,7 @@ would let win) is refused, and so is a word that is no option of the command.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import platform
@@ -354,8 +355,8 @@ def run_add(args, env: Mapping[str, str], stdin: IO, hooks: Mapping) -> dict:
         token = _checked_token(value, f"the value of vault key {key}", UsageError)
     else:
         key = store.own_key(name)
-        for other, rec in records.items():
-            if other != name and rec.credential_key == key:
+        for other, rec in records.items():  # another profile that adopted this key shares it, and is repaired with it
+            if other != name and rec.credential_key == key and not rec.adopted:
                 raise UsageError(f"vault key {key} is already named by profile {other}: nothing done")
         token = _checked_token(_ask_token(name, stdin, hooks), "the value typed", UsageError)
 
@@ -366,14 +367,17 @@ def run_add(args, env: Mapping[str, str], stdin: IO, hooks: Mapping) -> dict:
     except Transient as exc:
         raise Transient(f"{exc}: nothing stored, run it again") from None
     chosen = _choose(found, args.budget, existing)
-    adopted = existing.adopted if kept_token is not None else adopt is not None
+    if kept_token is not None or (existing is not None and adopt == existing.credential_key):
+        adopted = existing.adopted  # the profile's own key, kept or named again: who created it does not change
+    else:
+        adopted = adopt is not None
     if not adopted and kept_token is None:
         hooks.get("store_secret", vault.store)(key, token)
     cur: Currency = chosen["currency"]
     record = store.Record(key, adopted, chosen["id"], chosen["name"], cur.code, cur.digits)
     written = store.put(env, name, record)
     result = {"profile": name, "already": False, "written": written == "written", "budget": _budget(record), "currency": cur.code,
-              "credentialKey": key, "adopted": record.adopted, "vault": "kept" if kept_token is not None else "adopted" if record.adopted else "stored",
+              "credentialKey": key, "adopted": record.adopted, "vault": "kept" if kept_token is not None else "adopted" if adopt is not None else "stored",
               "store": str(store.path(env)), "claire": store.claire_record("create", name, hooks)}
     if existing is not None and existing.credential_key != key and not existing.adopted:
         result["note"] = f"the profile's previous key {existing.credential_key} is no longer named: `claire auth remove {existing.credential_key}` drops it"
@@ -457,7 +461,8 @@ def main(argv: Sequence[str], *, env: Mapping[str, str], stdin: IO, stdout: IO[s
         if list(argv) == ["--agent-help"]:
             stdout.write(agent_help())
             return 0
-        args = _parser().parse_args(list(argv))
+        with contextlib.redirect_stdout(stdout):  # --help, written to the stream main is given
+            args = _parser().parse_args(list(argv))
         if args.verb == "check":
             try:
                 result = run_check(args, env, hooks)

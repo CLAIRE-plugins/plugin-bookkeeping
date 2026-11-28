@@ -180,3 +180,44 @@ def test_a_profile_name_that_is_a_prefix_of_another_is_refused(node, fake):
     node.profile("home", budget, fake.token(budget))
     r = node.run("add", "--profile", "home-two", "--vault-key", "BOOKS_YNAB_HOME")
     assert r.code == 2 and "prefix" in r.err, r
+
+
+def test_a_profile_whose_key_another_adopted_is_still_repaired(node, fake):
+    home, office = fake.budget("Home"), fake.budget("Office")
+    token = fake.token(home, office)
+    node.typed.append(token)
+    assert node.run("add", "--profile", "home", "--budget", "Home").code == 0
+    assert node.run("add", "--profile", "office", "--budget", "Office", "--vault-key", "BOOKS_YNAB_HOME").code == 0
+    fake.revoke(token)
+    fresh = fake.token(home, office)
+    node.typed.append(fresh)
+    r = node.run("add", "--profile", "home")
+    assert r.code == 0 and node.vault.values["BOOKS_YNAB_HOME"] == fresh, r
+    assert node.run("check", "--profile", "office").code == 0
+
+
+def test_re_adopting_its_own_created_key_keeps_it_created(node, fake):
+    budget = fake.budget("Home")
+    node.typed.append(fake.token(budget))
+    assert node.run("add", "--profile", "home").code == 0
+    r = node.run("add", "--profile", "home", "--vault-key", "BOOKS_YNAB_HOME")
+    assert r.code == 0 and r.doc["adopted"] is False, r
+    assert node.run("remove", "--profile", "home").doc["vaultKey"]["outcome"] == "removed"
+
+
+def test_remove_without_claire_on_path_reports_the_key_left_behind(node, fake, monkeypatch):
+    budget = fake.budget("Home")
+    node.profile("home", budget, fake.token(budget))
+    monkeypatch.setenv("PATH", "/nonexistent")
+    from booksctl import vault
+    r = node.run("remove", "--profile", "home", drop_secret=vault.drop)
+    assert r.code == 0 and r.doc["vaultKey"]["outcome"] == "failed", r
+    assert "claire auth remove BOOKS_YNAB_HOME" in r.doc["vaultKey"]["detail"]
+
+
+def test_a_malformed_currency_format_is_refused_with_readiness_not_a_crash(node, fake):
+    budget = fake.budget("Home")
+    node.profile("home", budget, fake.token(budget))
+    fake.then(200, {"data": {"settings": {"currency_format": {}}}})
+    r = node.run("check", "--profile", "home")
+    assert r.code == 2 and r.doc == {"profile": "home", "readiness": "error"}, r
